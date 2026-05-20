@@ -4,7 +4,7 @@ module.exports = {
 1. Agendar Cita/Horario
 2. Ver Mis Citas/Horarios
 `,
-    WELCOME: '¡Hola! Bienvenido a *Studio Ferreira* ¿en qué podemos ayudarte?.\n',
+    WELCOME: '¡Hola! Bienvenida a *Salon de Belleza Maybelle*. 🌸 Por favor, selecciona el servicio para el cual deseas agendar un turno:\n',
     INVALID_OPTION: 'Opción inválida.\n',
     INVALID_NUM: 'Opción inválida. Digite 1 o 2.',
     API_ERROR: 'Ocurrió un error técnico al conectarnos con el sistema central. Por favor, inténtalo de nuevo más tarde.',

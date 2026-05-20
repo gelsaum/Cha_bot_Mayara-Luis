@@ -9,6 +9,8 @@ const reminderService = require('../services/reminderService');
 const STEPS = {
     START: 'START',
     MENU: 'MENU',
+    SELECT_SPECIALTY: 'SELECT_SPECIALTY',
+    SELECT_SERVICE: 'SELECT_SERVICE',
     SELECT_EMPLOYEE: 'SELECT_EMPLOYEE',
     SELECT_DATE: 'SELECT_DATE',
     SELECT_TIME: 'SELECT_TIME',
@@ -38,11 +40,83 @@ function getCleanPhone(message) {
 }
 
 async function sendWelcome(from, session) {
-    await whatsapp.sendText(from, msgs.WELCOME + msgs.MAIN_MENU_TEXT);
+    let msg = msgs.WELCOME + "\n" +
+              "💇♀️ 1. Peluquería\n" +
+              "💄 2. Maquillaje Profesional\n" +
+              "🧖♀️ 3. Cuidados Personales\n" +
+              "💅 4. Manicura y Pedicura\n" +
+              "📅 5. Ver mis citas agendadas\n\n" +
+              "💬 6. Contactar con recepción";
+    
+    await whatsapp.sendText(from, msg);
     session.step = STEPS.MENU;
 }
 
-// Data Selection (Entry point for scheduling)
+// Step 1: Select Specialty
+async function startSpecialtySelection(from, session) {
+    try {
+        const specs = await apiService.listarEspecialidades();
+        if (specs.length === 0) {
+            // Fallback to simple scheduling if no specialties
+            await startScheduling(from, session);
+            return;
+        }
+        session.data.availableSpecialties = specs;
+        let msg = "Selecciona el servicio para el cual deseas agendar un turno:\n\n";
+        specs.forEach((s, i) => msg += `${i + 1}. ${s.nombre}\n`);
+        msg += "0. 🔙 Volver";
+        await whatsapp.sendText(from, msg);
+        session.step = STEPS.SELECT_SPECIALTY;
+    } catch (e) {
+        console.error(e);
+        await whatsapp.sendText(from, msgs.API_ERROR);
+    }
+}
+
+// Step 2: Select Service
+async function startServiceSelection(from, session, specialty) {
+    session.data.specialty = specialty;
+    try {
+        const services = await apiService.listarServicios(specialty.id);
+        if (services.length === 0) {
+            await whatsapp.sendText(from, "No encontramos tratamientos específicos para esta categoría. Buscando profesionales...");
+            await startEmployeeSelection(from, session, specialty.id);
+            return;
+        }
+        session.data.availableServices = services;
+        let msg = "Selecciona el tratamiento específico:\n\n";
+        services.forEach((s, i) => msg += `${i + 1}. ${s.nombre}\n`);
+        msg += "0. 🔙 Volver";
+        await whatsapp.sendText(from, msg);
+        session.step = STEPS.SELECT_SERVICE;
+    } catch (e) {
+        console.error(e);
+        await whatsapp.sendText(from, msgs.API_ERROR);
+    }
+}
+
+// Step 3: Select Employee
+async function startEmployeeSelection(from, session, specialtyId) {
+    try {
+        const employees = await apiService.listarProfissionaisDisponiveis(specialtyId);
+        if (employees.length === 0) {
+            await whatsapp.sendText(from, "No hay profesionales disponibles para esta especialidad en este momento.");
+            await sendWelcome(from, session);
+            return;
+        }
+        session.data.availableEmployees = employees;
+        let msg = "Selecciona la profesional de tu preferencia para este servicio:\n\n";
+        employees.forEach((e, i) => msg += `${i + 1}. ${e.name}\n`);
+        msg += "0. 🔙 Volver";
+        await whatsapp.sendText(from, msg);
+        session.step = STEPS.SELECT_EMPLOYEE;
+    } catch (e) {
+        console.error(e);
+        await whatsapp.sendText(from, msgs.API_ERROR);
+    }
+}
+
+// Step 4: Select Date
 async function startScheduling(from, session) {
     const dates = [];
     let checkDate = new Date();
@@ -61,38 +135,36 @@ async function startScheduling(from, session) {
 
     session.data.availableDates = dates;
 
-    let msg = '*Selecciona una fecha:*\n';
+    let msg = `Perfecto. *${session.data.employee.name}* te recibirá para tu servicio de *${session.data.service ? session.data.service.nombre : session.data.specialty.nombre}*. ✨ ¿Para qué fecha buscamos disponibilidad?\n\n`;
     dates.forEach((d, i) => msg += `${i + 1}. ${d.label} \n`);
-    msg += `${dates.length + 1}. 📅 Elegir otra fecha\n`;
-    msg += `0. 🔙 Volver al Menú Principal\n`;
+    msg += `${dates.length + 1}. 🔍 Ver otras fechas disponibles\n`;
+    msg += `0. 🔙 Volver al menú anterior\n`;
 
     await whatsapp.sendText(from, msg);
     session.step = STEPS.SELECT_DATE;
 }
 
-// Proceed to Employee
+// Proceed to Time
 async function processDateChoice(from, session, dateStr) {
     session.data.date = dateStr;
-    await whatsapp.sendText(from, `📅 Fecha seleccionada: ${dateStr}. Buscando profesionales...`);
+    await whatsapp.sendText(from, `⏳ Buscando horarios para ${session.data.employee.name} el ${dateStr}...`);
 
     try {
-        const employees = await apiService.listarProfissionaisDisponiveis(dateStr);
-        if (!employees || employees.length === 0) {
-            await whatsapp.sendText(from, msgs.NO_PROFS_AVAIL);
-            await whatsapp.sendText(from, msgs.WHAT_TO_DO);
+        const slots = await apiService.getAvailableSlots(dateStr, session.data.employee.id, session.data.service?.id);
+        if (slots.length === 0) {
+            await whatsapp.sendText(from, msgs.NO_SLOTS);
+            await whatsapp.sendText(from, msgs.RETRY_DOC);
             session.step = STEPS.RETRY_AGENDAMENTO;
             return;
         }
-
-        session.data.availableEmployees = employees.map(emp => ({ id: emp.id, name: emp.name }));
-        let msg = '*Elige un profesional:*\n';
-        session.data.availableEmployees.forEach((emp, index) => msg += `${index + 1}. ${emp.name} \n`);
-        msg += `0. 🔙 Volver para Fechas\n`;
-
+        session.data.availableSlots = slots;
+        let msg = `*Horarios disponibles:*\n`;
+        slots.forEach((slot, i) => msg += `${i + 1}. ${slot} \n`);
+        msg += `0. 🔙 Volver al Profesional\n`;
         await whatsapp.sendText(from, msg);
-        session.step = STEPS.SELECT_EMPLOYEE;
+        session.step = STEPS.SELECT_TIME;
     } catch (error) {
-        console.error('[FlowController] Erro ao buscar profissionais:', error.message);
+        console.error('[FlowController] Erro ao buscar horários:', error.message);
         await whatsapp.sendText(from, msgs.API_ERROR);
         await sendWelcome(from, session);
     }
@@ -117,27 +189,56 @@ class FlowController {
 
                 case STEPS.MENU:
                     if (body === '1') {
-                        await startScheduling(from, session);
+                        await startServiceSelection(from, session, { id: 1, nombre: 'Peluquería' });
                     } else if (body === '2') {
+                        await startServiceSelection(from, session, { id: 2, nombre: 'Maquillaje' });
+                    } else if (body === '3') {
+                        await startServiceSelection(from, session, { id: 3, nombre: 'Cuidados Personales' });
+                    } else if (body === '4') {
+                        await startServiceSelection(from, session, { id: 4, nombre: 'Manicura y pedicura' });
+                    } else if (body === '5') {
                         await this.handleListAppointments(from, session, message);
+                    } else if (body === '6') {
+                        await whatsapp.sendText(from, "Para contactar con recepción, por favor llama al +595983654781 o espera a que una de nuestras agentes te responda.");
                     } else {
-                        await whatsapp.sendText(from, msgs.INVALID_OPTION + msgs.MAIN_MENU_TEXT);
+                        await whatsapp.sendText(from, msgs.INVALID_OPTION);
+                        await sendWelcome(from, session);
                     }
                     break;
 
-                case STEPS.RETRY_AGENDAMENTO:
-                    if (body === '1') {
+                case STEPS.SELECT_SPECIALTY:
+                    // This was used for dynamic specialty fetching, but let's stick to the user's hardcoded-like menu for now
+                    if (body === '0') { await sendWelcome(from, session); break; }
+                    const specIdx = parseInt(body) - 1;
+                    const availableSpecs = session.data.availableSpecialties || [];
+                    if (specIdx >= 0 && specIdx < availableSpecs.length) {
+                        await startServiceSelection(from, session, availableSpecs[specIdx]);
+                    } else { await whatsapp.sendText(from, msgs.INVALID_OPTION); }
+                    break;
+
+                case STEPS.SELECT_SERVICE:
+                    if (body === '0') { await sendWelcome(from, session); break; }
+                    const servIdx = parseInt(body) - 1;
+                    const availableServs = session.data.availableServices || [];
+                    if (servIdx >= 0 && servIdx < availableServs.length) {
+                        session.data.service = availableServs[servIdx];
+                        await startEmployeeSelection(from, session, session.data.specialty.id);
+                    } else { await whatsapp.sendText(from, msgs.INVALID_OPTION); }
+                    break;
+
+                case STEPS.SELECT_EMPLOYEE:
+                    if (body === '0') { await startServiceSelection(from, session, session.data.specialty); break; }
+                    const empIdx = parseInt(body) - 1;
+                    const availableEmps = session.data.availableEmployees || [];
+                    if (empIdx >= 0 && empIdx < availableEmps.length) {
+                        session.data.employee = availableEmps[empIdx];
                         await startScheduling(from, session);
-                    } else if (body === '2') {
-                        await sendWelcome(from, session);
-                    } else {
-                        await whatsapp.sendText(from, msgs.INVALID_NUM);
-                    }
+                    } else { await whatsapp.sendText(from, msgs.INVALID_OPTION); }
                     break;
 
                 case STEPS.SELECT_DATE:
                     if (body === '0') {
-                        await sendWelcome(from, session);
+                        await startEmployeeSelection(from, session, session.data.specialty.id);
                         break;
                     }
                     const dateIndex = parseInt(body) - 1;
@@ -153,49 +254,23 @@ class FlowController {
                     }
                     break;
 
+                case STEPS.RETRY_AGENDAMENTO:
+                    if (body === '1') {
+                        await startScheduling(from, session);
+                    } else if (body === '2') {
+                        await sendWelcome(from, session);
+                    } else {
+                        await whatsapp.sendText(from, msgs.INVALID_NUM);
+                    }
+                    break;
+
                 case STEPS.ASK_MANUAL_DATE:
                     await this.handleManualDate(from, bodyRaw, session);
                     break;
 
-                case STEPS.SELECT_EMPLOYEE:
-                    if (body === '0') {
-                        await startScheduling(from, session);
-                        break;
-                    }
-                    const empIndex = parseInt(body) - 1;
-                    const emps = session.data.availableEmployees || [];
-
-                    if (!isNaN(empIndex) && empIndex >= 0 && empIndex < emps.length) {
-                        session.data.employee = emps[empIndex];
-                        await whatsapp.sendText(from, `⏳ Buscando horarios para ${session.data.employee.name}...`);
-                        
-                        try {
-                            const slots = await apiService.getAvailableSlots(session.data.date, session.data.employee.id);
-                            if (slots.length === 0) {
-                                await whatsapp.sendText(from, msgs.NO_SLOTS);
-                                await whatsapp.sendText(from, msgs.RETRY_DOC);
-                                session.step = STEPS.RETRY_AGENDAMENTO;
-                                break;
-                            }
-                            session.data.availableSlots = slots;
-                            let msg = `*Horarios disponibles:*\n`;
-                            slots.forEach((slot, i) => msg += `${i + 1}. ${slot} \n`);
-                            msg += `0. 🔙 Volver al Profesional\n`;
-                            await whatsapp.sendText(from, msg);
-                            session.step = STEPS.SELECT_TIME;
-                        } catch (error) {
-                            console.error('[FlowController] Erro ao buscar horários:', error.message);
-                            await whatsapp.sendText(from, msgs.API_ERROR);
-                            await sendWelcome(from, session);
-                        }
-                    } else {
-                        await whatsapp.sendText(from, msgs.INVALID_OPTION);
-                    }
-                    break;
-
                 case STEPS.SELECT_TIME:
                     if (body === '0') {
-                        await processDateChoice(from, session, session.data.date);
+                        await startScheduling(from, session);
                         break;
                     }
                     const timeIndex = parseInt(body) - 1;
@@ -214,7 +289,9 @@ class FlowController {
                         await whatsapp.sendText(from, msgs.SHORT_NAME);
                     } else {
                         session.data.clientName = bodyRaw.trim();
-                        const summary = `*¿Confirmas la cita/horario?*\nProfesional: ${session.data.employee.name}\n` +
+                        const summary = `*¿Confirmas la cita/horario?*\n` +
+                                        `Servicio: ${session.data.service ? session.data.service.nombre : session.data.specialty.nombre}\n` +
+                                        `Profesional: ${session.data.employee.name}\n` +
                                         `Fecha: ${session.data.date}\nHora: ${session.data.time}\n` +
                                         `Nombre: ${session.data.clientName}\n\nResponde *Sí* para confirmar o *No* para cancelar.`;
                         await whatsapp.sendText(from, summary);
@@ -353,13 +430,23 @@ class FlowController {
         const appointment = {
             Data: session.data.date, Horario: session.data.time,
             Cliente_Telefone: getCleanPhone(message), Cliente_Nome: session.data.clientName,
-            Funcionario_Nome: session.data.employee.name, EmployeeId: session.data.employee.id
+            Funcionario_Nome: session.data.employee.name, EmployeeId: session.data.employee.id,
+            ServicioId: session.data.service?.id
         };
 
         const result = await apiService.addAppointment(appointment);
 
         if (result.success) {
-            await whatsapp.sendText(from, msgs.APP_CONFIRMED);
+            const ticket = `*Confirmación de Turno* ✅\n\n` +
+                           `*Lugar:* Maybelle Studio\n` +
+                           `*Servicio:* ${session.data.service ? session.data.service.nombre : session.data.specialty.nombre}\n` +
+                           `*Profesional:* ${session.data.employee.name}\n` +
+                           `*Fecha:* ${session.data.date}\n` +
+                           `*Hora:* ${session.data.time}\n\n` +
+                           `📍 *Ubicación:* https://maps.app.goo.gl/BZEYX43YNB112xu88\n\n` +
+                           `Agradecemos tu puntualidad. Te esperamos con un café de cortesía. ☕`;
+            
+            await whatsapp.sendText(from, ticket);
             
             // Format session.data.date from dd/MM/yyyy to yyyy-MM-dd
             try {

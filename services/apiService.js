@@ -71,11 +71,31 @@ class ApiService {
         }
     }
 
-    async listarProfissionaisDisponiveis(dateStr) {
+    async listarEspecialidades() {
+        try {
+            const jsonData = await this._fetchWithTimeout(`${BASE_URL}/especialidades`, { headers: this.headers });
+            if (jsonData.success && jsonData.data && jsonData.data.especialidades) {
+                return jsonData.data.especialidades.map(e => ({
+                    id: e.id,
+                    nombre: e.nombre
+                }));
+            }
+            return [];
+        } catch (error) {
+            console.error('[ApiService] Erro ao buscar especialidades:', error.message);
+            return [];
+        }
+    }
+
+    async listarProfissionaisDisponiveis(especialidadId = null) {
         if (!this.branchId) await this.init();
         if (!this.branchId) return [];
         try {
-            const jsonData = await this._fetchWithTimeout(`${BASE_URL}/sucursales/${this.branchId}/empleados`, { headers: this.headers });
+            let url = `${BASE_URL}/sucursales/${this.branchId}/empleados`;
+            if (especialidadId) {
+                url += `?especialidad_id=${especialidadId}`;
+            }
+            const jsonData = await this._fetchWithTimeout(url, { headers: this.headers });
             if (jsonData.success && jsonData.data && jsonData.data.empleados) {
                 return jsonData.data.empleados.map(e => ({
                     id: e.id,
@@ -89,9 +109,13 @@ class ApiService {
         }
     }
 
-    async listarServicios(empresaId = 1) {
+    async listarServicios(especialidadId = null, empresaId = 1) {
         try {
-            const jsonData = await this._fetchWithTimeout(`${BASE_URL}/servicios?empresa_id=${empresaId}`, { headers: this.headers });
+            let url = `${BASE_URL}/servicios?empresa_id=${empresaId}`;
+            if (especialidadId) {
+                url += `&especialidad_id=${especialidadId}`;
+            }
+            const jsonData = await this._fetchWithTimeout(url, { headers: this.headers });
             if (jsonData.success && jsonData.data && jsonData.data.servicios) {
                 return jsonData.data.servicios.map(s => ({
                     id: s.id,
@@ -107,7 +131,7 @@ class ApiService {
         }
     }
 
-    async getAvailableSlots(dateStr, employeeId) {
+    async getAvailableSlots(dateStr, employeeId, servicioId) {
         if (!this.branchId) await this.init();
         if (!this.branchId) return [];
         try {
@@ -117,7 +141,7 @@ class ApiService {
             const apiDate = format(parsedDate, 'yyyy-MM-dd');
             const params = new URLSearchParams({
                 profesional_id: employeeId,
-                servicio_id: DEFAULT_SERVICIO_ID,
+                servicio_id: servicioId || DEFAULT_SERVICIO_ID,
                 fecha_desde: apiDate,
                 fecha_hasta: apiDate
             });
@@ -192,7 +216,7 @@ class ApiService {
                     telefono: phone
                 },
                 profesional_id: parseInt(appointmentData.EmployeeId),
-                servicio_id: parseInt(process.env.DEFAULT_SERVICIO_ID || 1),
+                servicio_id: parseInt(appointmentData.ServicioId || process.env.DEFAULT_SERVICIO_ID || 1),
                 fecha: apiDate,
                 hora_inicio: appointmentData.Horario + ":00",
                 observaciones: `Agendado via Bot de WhatsApp | Tel: ${phone} | Realizado em: ${nowStr}`
